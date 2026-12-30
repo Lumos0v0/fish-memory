@@ -1,0 +1,11 @@
+{
+    "display_name": "鱼的记忆",
+    "loading_order": 10,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "author": "Lumos0v0",
+    "version": "1.1.0",
+    "homePage": "https://github.com/Lumosqaq/fish-memory",
+    "auto_update": true
+}
