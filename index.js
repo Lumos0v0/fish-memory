@@ -76,6 +76,10 @@
         return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     }
 
+    function stripJsonl(name) {
+        return String(name || '').replace(/\.jsonl$/i, '').trim();
+    }
+
     function escapeHtml(str) {
         return String(str ?? '')
             .replace(/&/g, '&amp;')
@@ -237,6 +241,7 @@
                 ownerName: String(f.ownerName || ''),
                 name: String(f.name || '未命名文件夹'),
                 boundChats: Array.isArray(f.boundChats) ? [...new Set(f.boundChats.filter(Boolean).map(String))] : [],
+                boundIntegrityIds: Array.isArray(f.boundIntegrityIds) ? [...new Set(f.boundIntegrityIds.filter(Boolean).map(String))] : [],
                 createdAt: Number(f.createdAt) || Date.now(),
                 updatedAt: Number(f.updatedAt) || Date.now(),
             }))
@@ -262,10 +267,11 @@
     // =========================================================================
     function getChatContext() {
         const ctx = getST();
-        if (!ctx) return { inChat: false, ownerType: 'root', ownerKey: '', ownerName: '', avatarUrl: '', chatId: '' };
+        if (!ctx) return { inChat: false, ownerType: 'root', ownerKey: '', ownerName: '', avatarUrl: '', chatId: '', integrityId: '' };
 
         const rawChatId = (typeof ctx.getCurrentChatId === 'function' ? ctx.getCurrentChatId() : ctx.chatId) || ctx.chatId || '';
-        const chatId = String(rawChatId || '').trim();
+        const chatId = stripJsonl(rawChatId);
+        const integrityId = String(ctx.chatMetadata?.integrity || '').trim();
 
         if (ctx.groupId) {
             const grp = Array.isArray(ctx.groups) ? ctx.groups.find(g => String(g.id) === String(ctx.groupId)) : null;
@@ -276,6 +282,7 @@
                 ownerName: grp?.name || '群聊',
                 avatarUrl: '',
                 chatId,
+                integrityId,
             };
         }
 
@@ -295,11 +302,12 @@
                     ownerName: ch.name || '未命名角色',
                     avatarUrl,
                     chatId,
+                    integrityId,
                 };
             }
         }
 
-        return { inChat: false, ownerType: 'root', ownerKey: '', ownerName: '', avatarUrl: '', chatId: '' };
+        return { inChat: false, ownerType: 'root', ownerKey: '', ownerName: '', avatarUrl: '', chatId: '', integrityId: '' };
     }
 
     function resolveOwnerInfo(ownerType, ownerKey, fallbackName) {
@@ -324,15 +332,39 @@
 
     function findFolderForChat(chatCtx) {
         if (!chatCtx || !chatCtx.inChat || !chatCtx.chatId) return null;
-        // 优先匹配同角色/同群聊且绑定了该 chatId 的文件夹
+        const targetId = stripJsonl(chatCtx.chatId);
+        const hasChatId = (f) => f.boundChats.some(c => stripJsonl(c) === targetId);
+
+        // 1. 优先按同角色/同群聊 + 聊天文件名匹配
         let found = store.folders.find(f =>
             f.ownerType === chatCtx.ownerType
             && f.ownerKey === chatCtx.ownerKey
-            && f.boundChats.includes(chatCtx.chatId));
+            && hasChatId(f));
         if (!found) {
-            // 兜底：只要 boundChats 包含该 chatId 也能命中
-            found = store.folders.find(f => f.boundChats.includes(chatCtx.chatId));
+            found = store.folders.find(hasChatId);
         }
+
+        // 2. 若文件名被手动改掉未命中，则按酒馆聊天文件自带的永久 integrity 编号自动认回并同步新文件名
+        if (!found && chatCtx.integrityId) {
+            const hasIntId = (f) => Array.isArray(f.boundIntegrityIds) && f.boundIntegrityIds.includes(chatCtx.integrityId);
+            found = store.folders.find(f =>
+                f.ownerType === chatCtx.ownerType
+                && f.ownerKey === chatCtx.ownerKey
+                && hasIntId(f)) || store.folders.find(hasIntId);
+            if (found && !hasChatId(found)) {
+                found.boundChats.push(targetId);
+                found.updatedAt = Date.now();
+                scheduleSave();
+            }
+        } else if (found && chatCtx.integrityId) {
+            // 顺手为旧版创建的文件夹补录永久 integrity 编号，防后续手动改文件名失联
+            if (!Array.isArray(found.boundIntegrityIds)) found.boundIntegrityIds = [];
+            if (!found.boundIntegrityIds.includes(chatCtx.integrityId)) {
+                found.boundIntegrityIds.push(chatCtx.integrityId);
+                scheduleSave();
+            }
+        }
+
         return found || null;
     }
 
@@ -357,6 +389,7 @@
             ownerName: chatCtx.ownerName,
             name: (customName && customName.trim()) || chatCtx.chatId,
             boundChats: [chatCtx.chatId],
+            boundIntegrityIds: chatCtx.integrityId ? [chatCtx.integrityId] : [],
             createdAt: now,
             updatedAt: now,
         };
@@ -3520,19 +3553,32 @@
         });
     }
 
-    function bindChatToFolder(folderId, chatId, replaceExisting) {
+    function bindChatToFolder(folderId, chatId, replaceExisting, integrityId = '') {
         const fld = store.folders.find(f => f.id === folderId);
-        if (!fld || !chatId) return;
-        // 从其他文件夹解除该 chatId 的旧绑定，防止一个聊天命中多个文件夹
+        const cleanId = stripJsonl(chatId);
+        if (!fld || !cleanId) return;
+        if (!Array.isArray(fld.boundIntegrityIds)) fld.boundIntegrityIds = [];
+        // 从其他文件夹解除该 chatId 与 integrityId 的旧绑定，防止一个聊天命中多个文件夹
         for (const other of store.folders) {
-            if (other.id !== folderId && other.boundChats.includes(chatId)) {
-                other.boundChats = other.boundChats.filter(id => id !== chatId);
+            if (other.id !== folderId) {
+                if (other.boundChats.some(id => stripJsonl(id) === cleanId)) {
+                    other.boundChats = other.boundChats.filter(id => stripJsonl(id) !== cleanId);
+                }
+                if (integrityId && Array.isArray(other.boundIntegrityIds) && other.boundIntegrityIds.includes(integrityId)) {
+                    other.boundIntegrityIds = other.boundIntegrityIds.filter(id => id !== integrityId);
+                }
             }
         }
         if (replaceExisting) {
-            fld.boundChats = [chatId];
-        } else if (!fld.boundChats.includes(chatId)) {
-            fld.boundChats.push(chatId);
+            fld.boundChats = [cleanId];
+            fld.boundIntegrityIds = integrityId ? [integrityId] : [];
+        } else {
+            if (!fld.boundChats.some(id => stripJsonl(id) === cleanId)) {
+                fld.boundChats.push(cleanId);
+            }
+            if (integrityId && !fld.boundIntegrityIds.includes(integrityId)) {
+                fld.boundIntegrityIds.push(integrityId);
+            }
         }
         fld.updatedAt = Date.now();
         scheduleSave();
@@ -3590,6 +3636,12 @@
             b.addEventListener('click', () => {
                 const cid = b.dataset.unbindChat;
                 fld.boundChats = fld.boundChats.filter(x => x !== cid);
+                if (cur.inChat && stripJsonl(cid) === stripJsonl(cur.chatId) && cur.integrityId && Array.isArray(fld.boundIntegrityIds)) {
+                    fld.boundIntegrityIds = fld.boundIntegrityIds.filter(x => x !== cur.integrityId);
+                }
+                if (fld.boundChats.length === 0) {
+                    fld.boundIntegrityIds = [];
+                }
                 fld.updatedAt = Date.now();
                 scheduleSave();
                 syncFabVisibility();
@@ -3598,14 +3650,14 @@
             });
         });
         card.querySelector('#fm-bind-add')?.addEventListener('click', () => {
-            bindChatToFolder(folderId, cur.chatId, false);
+            bindChatToFolder(folderId, cur.chatId, false, cur.integrityId);
             activeFolderId = folderId;
             openBindChatsModal(folderId);
             renderPanel();
             notify('已关联当前聊天，多窗口共用此文件夹。', 'success');
         });
         card.querySelector('#fm-bind-replace')?.addEventListener('click', () => {
-            bindChatToFolder(folderId, cur.chatId, true);
+            bindChatToFolder(folderId, cur.chatId, true, cur.integrityId);
             activeFolderId = folderId;
             openBindChatsModal(folderId);
             renderPanel();
@@ -3645,7 +3697,7 @@
         card.querySelectorAll('[data-inherit-id]').forEach(b => {
             b.addEventListener('click', () => {
                 const fid = b.dataset.inheritId;
-                bindChatToFolder(fid, cur.chatId, false);
+                bindChatToFolder(fid, cur.chatId, false, cur.integrityId);
                 activeFolderId = fid;
                 const list = getNotesForActiveView();
                 activeNoteId = list.length ? list[0].id : null;
@@ -4774,19 +4826,25 @@
 
         on(ctx.eventTypes.CHAT_CHANGED, handleChatChanged);
         on(ctx.eventTypes.GROUP_UPDATED, handleChatChanged);
-        on(ctx.eventTypes.CHAT_RENAMED, (oldName, newName) => {
-            if (!oldName || !newName) return;
+        on(ctx.eventTypes.CHAT_RENAMED, (arg1, arg2) => {
+            const rawOld = (arg1 && typeof arg1 === 'object') ? arg1.oldFileName : arg1;
+            const rawNew = (arg1 && typeof arg1 === 'object') ? arg1.newFileName : arg2;
+            const oldName = stripJsonl(rawOld);
+            const newName = stripJsonl(rawNew);
+            if (!oldName || !newName || oldName === newName) return;
             let changed = false;
             for (const f of store.folders) {
-                const idx = f.boundChats.indexOf(oldName);
+                const idx = f.boundChats.findIndex(c => stripJsonl(c) === oldName);
                 if (idx !== -1) {
                     f.boundChats[idx] = newName;
-                    if (f.name === oldName) f.name = newName;
+                    if (stripJsonl(f.name) === oldName) f.name = newName;
+                    f.updatedAt = Date.now();
                     changed = true;
                 }
             }
             if (changed) {
                 scheduleSave();
+                syncFabVisibility();
                 if (isPanelOpen) renderPanel();
             }
         });
