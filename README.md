@@ -34,7 +34,7 @@
 2. 粘贴本仓库地址：
 
 ```text
-https://github.com/Lumosqaq/fish-memory
+https://github.com/Lumos0v0/fish-memory
 ```
 
 ### 方式二：酒馆助手（Tavern Helper）导入
