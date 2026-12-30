@@ -4633,6 +4633,21 @@
 
         let mode = 'new'; // 'new' | 'append'
         let selectedFolderVal = defaultFolderValue;
+        let draftTitle = makeAutoTitle(text);
+        let draftContent = text;
+        let draftRemark = '';
+
+        const card = quickModalEl.querySelector('.fm-modal-card');
+        card.innerHTML = '';
+
+        const syncDraftFromDom = () => {
+            const cEl = card.querySelector('#fm-qk-content');
+            const rEl = card.querySelector('#fm-qk-remark');
+            const tEl = card.querySelector('#fm-qk-title');
+            if (cEl) draftContent = cEl.value;
+            if (rEl) draftRemark = rEl.value;
+            if (tEl) draftTitle = tEl.value;
+        };
 
         const buildFolderOptions = () => {
             const opts = [];
@@ -4657,11 +4672,6 @@
                 mode = 'new';
             }
 
-            const card = quickModalEl.querySelector('.fm-modal-card');
-            const prevContent = card.querySelector('#fm-qk-content')?.value ?? text;
-            const prevRemark = card.querySelector('#fm-qk-remark')?.value ?? '';
-            const prevTitle = card.querySelector('#fm-qk-title')?.value ?? makeAutoTitle(text);
-
             card.innerHTML = `
                 <div class="fm-modal-head">
                     <span>🐟 存入鱼的记忆</span>
@@ -4682,7 +4692,7 @@
                     ${mode === 'new' ? `
                     <div class="fm-field">
                         <label>便笺标题</label>
-                        <input type="text" class="fm-input" id="fm-qk-title" value="${escapeHtml(prevTitle)}" placeholder="输入标题">
+                        <input type="text" class="fm-input" id="fm-qk-title" value="${escapeHtml(draftTitle)}" placeholder="输入标题">
                     </div>` : `
                     <div class="fm-field">
                         <label>选择要追加的便笺</label>
@@ -4692,11 +4702,11 @@
                     </div>`}
                     <div class="fm-field">
                         <label>划词内容（可直接修改）</label>
-                        <textarea class="fm-textarea" id="fm-qk-content">${escapeHtml(prevContent)}</textarea>
+                        <textarea class="fm-textarea" id="fm-qk-content">${escapeHtml(draftContent)}</textarea>
                     </div>
                     <div class="fm-field">
                         <label>单独备注 / 批注（选填）</label>
-                        <textarea class="fm-textarea fm-textarea-sm" id="fm-qk-remark" placeholder="写点自己的备注、伏笔提醒或想法…">${escapeHtml(prevRemark)}</textarea>
+                        <textarea class="fm-textarea fm-textarea-sm" id="fm-qk-remark" placeholder="写点自己的备注、伏笔提醒或想法…">${escapeHtml(draftRemark)}</textarea>
                     </div>
                 </div>
                 <div class="fm-modal-foot">
@@ -4708,17 +4718,22 @@
             const fldSel = card.querySelector('#fm-qk-folder');
             fldSel.value = selectedFolderVal;
             fldSel.addEventListener('change', () => {
+                syncDraftFromDom();
                 selectedFolderVal = fldSel.value;
                 renderQuickBody();
             });
             card.querySelectorAll('[data-qk-mode]').forEach(btn => {
                 btn.addEventListener('click', () => {
                     if (btn.disabled) return;
+                    syncDraftFromDom();
                     mode = btn.dataset.qkMode;
                     renderQuickBody();
                 });
             });
-            const close = () => quickModalEl.classList.remove('fm-open');
+            const close = () => {
+                quickModalEl.classList.remove('fm-open');
+                card.innerHTML = '';
+            };
             card.querySelector('#fm-qk-close').addEventListener('click', close);
             card.querySelector('#fm-qk-cancel').addEventListener('click', close);
             card.querySelector('#fm-qk-save').addEventListener('click', () => {
